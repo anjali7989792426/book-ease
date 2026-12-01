@@ -1,90 +1,183 @@
-# SeatHold - limited-capacity event booking
+# BookEase
 
-Flask + SQLite backend with a small single-page UI. Users sign up, browse events with live
-availability, **hold** seats for a short TTL, **confirm** (idempotently) or **cancel**, and see their
-own holds/bookings. Organisers create events with a fixed capacity.
+**BookEase** A secure online seat booking management system that provides real-time seat availability, temporary reservations, booking confirmation and cancellation while preventing duplicate bookings and overbooking.
 
-Live app: `<PASTE DEPLOYED URL HERE>`
 
-## Run locally
+## 🌐 Live Application
+
+**Live Website:** https://book-ease-aumt.onrender.com
+
+**Deployment Platform:** Render
+
+The application is publicly accessible through the live website link.
+
+## 🛠️ Technologies Used
+
+- Python
+- Flask
+- SQLite
+- HTML, CSS, JavaScript
+- JWT Authentication
+- Gunicorn
+- Render (Deployment)
+
+## ✨ Key Features
+
+- User registration and login
+- Organiser registration and event creation
+- Live event seat availability
+- Temporary seat holding with automatic expiration
+- Booking confirmation
+- Idempotent booking confirmation
+- Reservation cancellation
+- Personal booking history
+- Server-side authentication and ownership verification
+- Protection against overbooking
+
+## 🚀 Run Locally
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/anjali7989792426/book-ease.git
+cd book-ease
+```
+
+### 2. Install dependencies
 
 ```bash
 pip install -r requirements.txt
-python app.py                  # http://localhost:8000
-pip install pytest && pytest -q   # 15 concurrency / gate tests against a real server
 ```
 
-| Env var | Default | Meaning |
+### 3. Run the application
+
+```bash
+python app.py
+```
+
+Open your browser:
+
+```text
+http://localhost:8000
+```
+
+### 4. Run tests
+
+```bash
+pip install pytest
+pytest -q
+```
+
+The test suite covers concurrency and booking safety scenarios.
+
+## ⚙️ Environment Variables
+
+The application supports the following environment variables:
+
+| Variable | Default Value | Description |
 |---|---|---|
-| `JWT_SECRET` | dev value | **Set a long random value in production** |
-| `DB_PATH` | `./booking.db` | SQLite file (put it on a persistent disk) |
-| `HOLD_TTL_SECONDS` | `120` | How long a hold lasts |
-| `MAX_SEATS_PER_HOLD` | `10` | Max seats in one hold |
-| `MAX_ACTIVE_HOLDS_PER_USER` | `5` | Anti-hoarding: live holds per user |
-| `SWEEP_INTERVAL_SECONDS` | `5` | Background expiry sweep (0 disables; lazy sweep still runs) |
+| JWT_SECRET | Development secret | Secret key for JWT authentication |
+| DB_PATH | ./booking.db | SQLite database location |
+| HOLD_TTL_SECONDS | 120 | Duration of a temporary seat hold |
+| MAX_SEATS_PER_HOLD | 10 | Maximum seats per hold |
+| MAX_ACTIVE_HOLDS_PER_USER | 5 | Maximum active holds per user |
+| SWEEP_INTERVAL_SECONDS | 5 | Interval for expired hold cleanup |
 
-## How each hard gate is guaranteed
+For production deployment, configure a strong random `JWT_SECRET`.
 
-**G1 - no oversell (database guarantee).** Seats are taken with a single guarded statement:
+## ☁️ Deployment on Render
+
+BookEase is deployed using **Render Web Services**.
+
+### Deployment Configuration
+
+| Setting | Value |
+|---|---|
+| Platform | Render |
+| Service Type | Web Service |
+| Runtime | Python |
+| Build Command | `pip install -r requirements.txt` |
+| Start Command | `gunicorn app:app --workers 2 --threads 8 --bind 0.0.0.0:$PORT --timeout 60` |
+
+### Environment Variables on Render
+
+Configure these variables in the Render dashboard:
+
+| Key | Value |
+|---|---|
+| JWT_SECRET | A securely generated random secret |
+| DB_PATH | `/tmp/booking.db` (temporary demo storage) |
+
+**Database Note:** The application uses SQLite. Render's temporary filesystem does not guarantee database persistence across restarts or redeployments. For persistent storage, attach a paid persistent disk to the service, mount it at `/data`, and change `DB_PATH` to `/data/booking.db`.
+
+### Live Deployment
+
+The deployed application can be accessed here:
+
+https://book-ease-aumt.onrender.com
+
+## 🔐 Booking Safety and Reliability
+
+### G1 – No Overselling
+
+Seats are deducted using a guarded SQL UPDATE statement:
 
 ```sql
-UPDATE events SET available = available - :n WHERE id = :id AND available >= :n
+UPDATE events
+SET available = available - :n
+WHERE id = :id AND available >= :n;
 ```
 
-and the code proceeds only if `rowcount == 1`. There is no "read, check in Python, then write"
-window. On top of that, the `events` table has `CHECK (available >= 0 AND available <= capacity)`,
-so even a buggy code path cannot oversell or over-release - the database rejects it. Writes run in
-`BEGIN IMMEDIATE` transactions, so concurrent writers queue on the database lock.
-Invariant verified by the tests after every scenario: `available + seats in held/confirmed == capacity`.
+The application checks the affected row count to ensure seats cannot be overbooked.
 
-**G2 - TTL release.** Each hold stores `expires_at`. Expired holds are swept by (a) a background
-thread and (b) lazily at the start of every request that reads or changes inventory. The sweep flips
-`held -> expired` with `UPDATE ... WHERE status='held'` and gives seats back only if that update
-changed a row, so seats can never be returned twice. Confirm also checks `expires_at > now` inside its
-own UPDATE, so a late confirm fails regardless of sweeper timing.
+### G2 – Automatic Hold Expiration
 
-**G3 - idempotent confirm.** `POST /api/reservations/:id/confirm` requires an `Idempotency-Key`
-header. A partial `UNIQUE (user_id, confirm_key)` index guarantees one key maps to one reservation.
-Replays return the same booking (`idempotent_replay: true`); reusing a key on a different
-reservation returns 409. The UI generates one key per hold and reuses it on every retry.
+Each temporary reservation has an expiration time. Expired holds are automatically released through background and request-based cleanup.
 
-**G4 - ownership on the server.** Every reservation read/update includes `user_id = <id from the JWT>`.
-Another user's reservation returns 404 (it does not reveal that the id exists). Creating events
-requires the `organiser` role, checked server-side.
+### G3 – Idempotent Confirmation
 
-## API
+Booking confirmation uses an `Idempotency-Key` header and a database UNIQUE index to prevent duplicate confirmations.
 
-| Method | Path | Notes |
+### G4 – Reservation Ownership
+
+Every reservation operation checks the authenticated user's ID. Users cannot access or modify another user's reservations.
+
+## 📡 API Endpoints
+
+| Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/signup` | `{email, password(>=8), role: user|organiser}` -> token |
-| POST | `/api/login` | -> token |
-| GET | `/api/events` | live availability |
-| POST | `/api/events` | organiser only: `{title, capacity, description?, starts_at?}` |
-| POST | `/api/events/:id/hold` | `{seats}` -> 201 held (with `expires_at`, `seconds_left`) or 409 |
-| POST | `/api/reservations/:id/confirm` | header `Idempotency-Key` |
-| POST | `/api/reservations/:id/cancel` | held or confirmed -> seats released |
-| GET | `/api/my/reservations` | caller's own holds and bookings only |
+| POST | `/api/signup` | Register a user |
+| POST | `/api/login` | Authenticate a user |
+| GET | `/api/events` | View available events |
+| POST | `/api/events` | Create an event (organiser only) |
+| POST | `/api/events/:id/hold` | Temporarily hold seats |
+| POST | `/api/reservations/:id/confirm` | Confirm a reservation |
+| POST | `/api/reservations/:id/cancel` | Cancel a reservation |
+| GET | `/api/my/reservations` | View personal reservations |
+| GET | `/health` | Check application health |
 
-All except signup/login need `Authorization: Bearer <token>`.
+All endpoints except signup and login require JWT authentication.
 
-## Deploying
+## ⚠️ Known Limitations
 
-SQLite lives in a file, so the host needs a **persistent disk**; otherwise data resets whenever the
-instance restarts. Options:
+- SQLite supports one writer at a time.
+- Persistent database storage requires a persistent disk on Render.
+- Users can select the organiser role during registration.
+- Login rate limiting is not currently implemented.
+- Render free instances may spin down after inactivity, causing initial requests to take longer.
 
-- **Railway / Fly.io / Render (paid disk):** deploy this repo (Procfile or Dockerfile), attach a volume
-  mounted at `/data`, set `DB_PATH=/data/booking.db` and `JWT_SECRET=<random>`.
-- Free tiers without a disk: the app works but data is lost on restart - fine for a quick demo, risky
-  for the evaluation window. Prefer a host with a volume.
+## 👨‍💻 Project Information
 
-Run with several workers/threads (`Procfile`). Do **not** use `--preload` (the sweeper thread must
-start inside each worker).
+**Project Name:** BookEase – A secure online seat booking management system that provides real-time seat availability, temporary reservations, booking confirmation and cancellation while preventing duplicate bookings and overbooking.
 
-## Known limits (honest notes)
+**Backend:** Python Flask
 
-- SQLite allows one writer at a time. That is exactly what makes the locking simple and correct, and
-  is plenty for hundreds of bookings/second on one node. To scale out, move to Postgres: the same
-  guarded `UPDATE ... WHERE available >= n` (or `SELECT ... FOR UPDATE`) pattern carries over.
-- Anyone can self-select the `organiser` role at signup (kept simple for the challenge).
-- No rate limiting on login.
+**Database:** SQLite
 
+**Hosting:** Render
+
+**Live Website:** https://book-ease-aumt.onrender.com
+
+---
+
+**BookEase – Secure, Reliable and Efficient Event Booking.**
