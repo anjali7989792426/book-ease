@@ -1,22 +1,4 @@
-"""
-Seat-booking backend for limited-capacity events.
 
-Hard-gate design (see README for the full argument):
-
-G1 No oversell      -> `UPDATE events SET available = available - ? WHERE id = ? AND available >= ?`
-                       and we check rowcount == 1. Backed by a table CHECK constraint
-                       (available >= 0 AND available <= capacity), so even a buggy code path
-                       cannot oversell or over-release. All writes run inside BEGIN IMMEDIATE.
-G2 TTL release      -> holds carry expires_at. Expired holds are swept (a) by a background
-                       thread and (b) lazily at the start of every request that reads or
-                       writes inventory. A sweep flips status held->expired with a
-                       conditional UPDATE and only then returns the seats (rowcount check),
-                       so seats can never be returned twice.
-G3 Idempotent confirm -> partial UNIQUE index on (user_id, confirm_key). Replays with the same
-                       key return the same booking.
-G4 Ownership        -> every reservation query/update includes `user_id = <token user>`;
-                       someone else's reservation looks like a 404.
-"""
 import os
 import re
 import sqlite3
